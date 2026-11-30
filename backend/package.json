@@ -1,0 +1,20 @@
+{
+  "name": "hostel-allocation-backend",
+  "version": "1.0.0",
+  "description": "Next.js REST API & Socket.io Real-time Backend for Hostel Inventory and Allocation System",
+  "scripts": {
+    "dev": "node server.js",
+    "build": "next build",
+    "start": "NODE_ENV=production node server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "dotenv": "^18.0.10",
+    "jsonwebtoken": "^9.0.2",
+    "mongoose": "^9.13.1",
+    "next": "^14.2.24",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "socket.io": "^4.8.1"
+  }
+}
