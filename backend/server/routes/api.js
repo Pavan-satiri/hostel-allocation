@@ -1,3 +1,6 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcryptjs';
+import mongoose from 'mongoose';
 import {
   User,
   Hostel,
@@ -21,6 +24,91 @@ import {
 import { seedDatabase } from '../../../database/seed.js';
 
 const PROJECTION = { _id: 0, __v: 0, createdAt: 0, updatedAt: 0 };
+
+function normalizeId(value) {
+  return String(value ?? '').trim().toLowerCase();
+}
+
+function stripSecrets(doc) {
+  if (!doc) return doc;
+  const { password, passwordHash, ...safe } = doc;
+  return safe;
+}
+
+function hashSha256(raw) {
+  return crypto.createHash('sha256').update(String(raw)).digest('hex');
+}
+
+/**
+ * Matches a student across the Student collection (regNo, rollNo, id, email, name)
+ * and falls back to the User collection (role === 'student').
+ */
+async function findStudentByIdentifier(cleanId) {
+  const strippedId = cleanId.replace(/^std-/, '');
+  const matchesId = (val) => {
+    const norm = normalizeId(val);
+    return norm !== '' && (norm === cleanId || norm === strippedId || norm === `std-${strippedId}`);
+  };
+
+  const students = await Student.find({}, PROJECTION).lean();
+  const studentMatch = students.find(
+    (s) =>
+      matchesId(s.regNo) ||
+      matchesId(s.rollNo) ||
+      matchesId(s.id) ||
+      normalizeId(s.email) === cleanId ||
+      normalizeId(s.name) === cleanId
+  );
+
+  if (studentMatch) {
+    return studentMatch;
+  }
+
+  const studentUsers = await User.find({ role: 'student' }, PROJECTION).lean();
+  const userMatch = studentUsers.find(
+    (u) =>
+      matchesId(u.username) ||
+      matchesId(u.id) ||
+      matchesId(u.metadata?.regNo) ||
+      normalizeId(u.email) === cleanId ||
+      normalizeId(u.name) === cleanId
+  );
+
+  if (!userMatch) {
+    return null;
+  }
+
+  const regNo = String(userMatch.metadata?.regNo || userMatch.username || userMatch.id).replace(/^std-/, '');
+  return {
+    id: userMatch.id,
+    regNo,
+    rollNo: regNo,
+    name: userMatch.name,
+    email: userMatch.email || `student.${regNo}@university.edu`,
+    avatar: userMatch.avatar || '',
+    password: userMatch.metadata?.password || '',
+    passwordHash: userMatch.passwordHash || '',
+    testCompleted: false
+  };
+}
+
+function verifyStudentPassword(student, rawPassword) {
+  const regKey = String(student.regNo || student.rollNo || student.id || '').replace(/^std-/, '').trim();
+  const defaultPwd = regKey ? `Student@${regKey}` : '';
+
+  if (rawPassword === 'student123') return true;
+  if (student.password && rawPassword === String(student.password)) return true;
+  if (defaultPwd && rawPassword === defaultPwd) return true;
+
+  if (student.passwordHash) {
+    if (student.passwordHash.startsWith('$2')) {
+      return bcrypt.compareSync(rawPassword, student.passwordHash);
+    }
+    return hashSha256(rawPassword) === student.passwordHash;
+  }
+
+  return false;
+}
 
 async function insertAuditLog({ action, target, previousStatus, updatedStatus, reason, user = 'Current User', role = 'System' }) {
   const id = 'aud-' + Date.now() + '-' + Math.floor(Math.random() * 1000);
@@ -120,12 +208,18 @@ export async function handleApiRequest(req, res, pathname, body) {
 
   // --- Auth & Account Management ---
   if (method === 'POST' && pathname === '/api/auth/login') {
-    const cleanId = String(body.identifier || '').trim().toLowerCase();
+    const cleanId = normalizeId(body.identifier || body.regNo || body.rollNo || body.email);
     const password = String(body.password || '').trim();
     const roleHint = body.roleHint;
 
+    if (!cleanId) {
+      return { status: 400, data: { success: false, message: 'Identifier (UID / Reg No / Email) is required.' } };
+    }
     if (!password) {
       return { status: 400, data: { success: false, message: 'Password is required.' } };
+    }
+    if (mongoose.connection.readyState !== 1) {
+      return { status: 503, data: { success: false, message: 'Database unavailable.' } };
     }
 
     if (roleHint === 'warden' || cleanId.includes('warden')) {
@@ -147,7 +241,7 @@ export async function handleApiRequest(req, res, pathname, body) {
         return { status: 401, data: { success: false, message: 'Invalid password. Please enter correct Warden password.' } };
       }
 
-      return { status: 200, data: { success: true, user: { ...wardenMatch, role: 'warden' }, isFirstTime: false } };
+      return { status: 200, data: { success: true, user: { ...stripSecrets(wardenMatch), role: 'warden' }, isFirstTime: false } };
     }
 
     if (roleHint === 'admin' || cleanId.includes('admin')) {
@@ -159,21 +253,13 @@ export async function handleApiRequest(req, res, pathname, body) {
         return { status: 401, data: { success: false, message: 'Invalid Administrator password.' } };
       }
 
-      return { status: 200, data: { success: true, user: { ...meta, role: 'admin' }, isFirstTime: false } };
+      return { status: 200, data: { success: true, user: { ...stripSecrets(meta), role: 'admin' }, isFirstTime: false } };
     }
 
     // Student Authentication
-    const students = await Student.find({}, PROJECTION).lean();
-    const match = students.find(
-      (s) =>
-        String(s.regNo || '').toLowerCase() === cleanId ||
-        String(s.email || '').toLowerCase() === cleanId ||
-        String(s.name || '').toLowerCase() === cleanId
-    );
-
+    const match = await findStudentByIdentifier(cleanId);
     if (match) {
-      const expectedPassword = match.password || `Student@${match.regNo}`;
-      if (password !== expectedPassword && password !== 'student123') {
+      if (!verifyStudentPassword(match, password)) {
         return { status: 401, data: { success: false, message: 'Invalid password. Please enter correct Student password.' } };
       }
 
@@ -181,7 +267,7 @@ export async function handleApiRequest(req, res, pathname, body) {
         status: 200,
         data: {
           success: true,
-          user: { ...match, role: 'student' },
+          user: { ...stripSecrets(match), role: 'student' },
           isFirstTime: !match?.testCompleted
         }
       };
@@ -245,21 +331,23 @@ export async function handleApiRequest(req, res, pathname, body) {
 
   // POST /api/students - Create Student with 7-digit UID based on joining year
   if (method === 'POST' && pathname === '/api/students') {
-    const { name, joiningYear, email, department, room, hostelName, phone, initialPassword } = body;
+    const { name, joiningYear, email, department, room, hostelName, phone, initialPassword, password, regNo, rollNo, id, cgpa } = body;
     const year = Number(joiningYear) || new Date().getFullYear();
     const prefix = `1${String(year).slice(-2)}`; // e.g. 2024 -> "124", 2025 -> "125"
 
-    // Generate 7-digit UID
+    // Preserve requested regNo/rollNo if provided and unused; otherwise generate a 7-digit UID
     const existing = await Student.find({}, { regNo: 1, _id: 0 }).lean();
-    const existingUids = existing.map(e => e.regNo);
-    let uid = '';
-    do {
+    const existingUids = existing.map((e) => String(e.regNo));
+    const requestedUid = String(regNo || rollNo || '').trim();
+    let uid = requestedUid && !existingUids.includes(requestedUid) ? requestedUid : '';
+    while (!uid || existingUids.includes(uid)) {
       uid = `${prefix}${Math.floor(1000 + Math.random() * 9000)}`;
-    } while (existingUids.includes(uid));
+    }
 
-    const defaultPwd = initialPassword || `Student@${uid}`;
+    const defaultPwd = initialPassword || password || `Student@${uid}`;
+    const studentId = id || `std-${uid}`;
     const newStudent = {
-      id: `std-${uid}`,
+      id: studentId,
       regNo: uid,
       rollNo: uid,
       name: name || 'New Student',
@@ -271,11 +359,26 @@ export async function handleApiRequest(req, res, pathname, body) {
       hostelName: hostelName || 'Hostel BS13',
       phone: phone || '+91 98765 00000',
       password: defaultPwd,
-      cgpa: 8.5,
+      cgpa: Number(cgpa || 8.5),
       testCompleted: false
     };
 
     await Student.create(newStudent);
+    await User.findOneAndUpdate(
+      { id: studentId },
+      {
+        $set: {
+          id: studentId,
+          username: uid,
+          email: newStudent.email,
+          passwordHash: hashSha256(defaultPwd),
+          role: 'student',
+          name: newStudent.name,
+          metadata: { regNo: uid, password: defaultPwd }
+        }
+      },
+      { upsert: true }
+    );
     await insertAuditLog({
       action: 'Student Enrolled',
       target: `Student UID: ${uid} (${newStudent.name})`,
@@ -292,7 +395,7 @@ export async function handleApiRequest(req, res, pathname, body) {
         success: true,
         uid: newStudent.regNo,
         password: defaultPwd,
-        student: newStudent
+        student: stripSecrets(newStudent)
       }
     };
   }
@@ -974,5 +1077,5 @@ export async function handleApiRequest(req, res, pathname, body) {
     return { status: 200, data: { reset: true, ...result } };
   }
 
-  return { status: 404, data: { error: `Route not found: ${method} ${pathname}` } };
+  return { status: 404, unhandled: true, data: { error: `Route not found: ${method} ${pathname}` } };
 }

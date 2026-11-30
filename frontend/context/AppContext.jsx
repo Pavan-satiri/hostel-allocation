@@ -785,24 +785,33 @@ export const AppProvider = ({ children }) => {
       testCompleted: false
     };
 
+    let savedStudent = newStudent;
+    let savedUid = uid;
+    let savedPassword = defaultPassword;
+
     try {
-      await apiClient.post('/api/students', newStudent);
+      const res = await apiClient.post('/api/students', newStudent);
+      if (res && res.student) {
+        savedStudent = res.student;
+        savedUid = res.uid || res.student.regNo || uid;
+        savedPassword = res.password || defaultPassword;
+      }
     } catch (e) {
       console.warn('API enrollment notice:', e.message);
     }
 
-    setStudents((prev) => [newStudent, ...prev]);
+    setStudents((prev) => [savedStudent, ...prev.filter((s) => String(s.regNo) !== String(savedUid))]);
     addAuditLog(
       'Student Registered',
-      `Student UID: ${uid} (${newStudent.name})`,
+      `Student UID: ${savedUid} (${savedStudent.name})`,
       'None',
       'Active',
       `Assigned 7-digit UID starting with ${prefix} for joining year ${year}`,
       'Administrator',
       'admin'
     );
-    showToast(`Student enrolled! UID: ${uid} (Password: ${defaultPassword})`, 'success');
-    return { uid, password: defaultPassword, student: newStudent };
+    showToast(`Student enrolled! UID: ${savedUid} (Password: ${savedPassword})`, 'success');
+    return { uid: savedUid, password: savedPassword, student: savedStudent };
   };
 
   // --- Warden Appointment with 4-digit UID ---

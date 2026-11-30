@@ -1,10 +1,12 @@
 const http = require('http');
+const path = require('path');
 const { URL } = require('url');
+require('dotenv').config({ path: path.join(__dirname, '.env') });
 const next = require('next');
 const { Server } = require('socket.io');
 
 const dev = process.env.NODE_ENV !== 'production';
-const app = next({ dev });
+const app = next({ dev, dir: __dirname });
 const handle = app.getRequestHandler();
 const PORT = process.env.PORT || 5000;
 
@@ -80,7 +82,7 @@ async function start() {
           : {};
 
         const result = await handleApiRequest(req, res, pathname, body);
-        if (result && result.status !== 404) {
+        if (result && !result.unhandled) {
           // Broadcast real-time Socket.io events on mutations
           if (global.io && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase())) {
             if (pathname.includes('/applications')) {

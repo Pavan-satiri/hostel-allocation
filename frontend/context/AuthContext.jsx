@@ -104,20 +104,51 @@ export const AuthProvider = ({ children }) => {
     }
 
     if (selectedRole === 'student') {
-      const match = DEMO_STUDENTS.find(
-        (s) =>
-          s.regNo === cleanId ||
-          s.email.toLowerCase() === cleanLower ||
-          s.rollNo === cleanId
-      );
+      let localStudents = [];
+      try {
+        const stored = localStorage.getItem('hostelmatrix_students_demo');
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed)) localStudents = parsed;
+        }
+      } catch (e) {}
+
+      const mergedByReg = new Map();
+      for (const s of [...DEMO_STUDENTS, ...localStudents]) {
+        if (s && s.regNo) mergedByReg.set(String(s.regNo), s);
+      }
+      const allLocalStudents = Array.from(mergedByReg.values());
+      const strippedLower = cleanLower.replace(/^std-/, '');
+
+      const match = allLocalStudents.find((s) => {
+        const reg = String(s.regNo || '').trim().toLowerCase();
+        const roll = String(s.rollNo || '').trim().toLowerCase();
+        const sid = String(s.id || '').trim().toLowerCase();
+        const email = String(s.email || '').trim().toLowerCase();
+        const name = String(s.name || '').trim().toLowerCase();
+        return (
+          reg === cleanLower ||
+          reg === strippedLower ||
+          roll === cleanLower ||
+          sid === cleanLower ||
+          sid === `std-${strippedLower}` ||
+          email === cleanLower ||
+          name === cleanLower
+        );
+      });
 
       if (match) {
         const expectedStudentPwd = `Student@${match.regNo}`;
-        if (cleanPwd !== expectedStudentPwd && cleanPwd !== 'student123') {
+        if (
+          cleanPwd !== expectedStudentPwd &&
+          cleanPwd !== 'student123' &&
+          (!match.password || cleanPwd !== String(match.password))
+        ) {
           return { success: false, message: 'Invalid Student password.' };
         }
+        const { password: _pwd, passwordHash: _hash, ...safeMatch } = match;
         const studentUser = {
-          ...match,
+          ...safeMatch,
           role: 'student'
         };
         setCurrentUser(studentUser);
